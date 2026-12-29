@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GB Grid Carbon Intensity</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  :root { --ink:#1d2433; --muted:#5d6779; --line:#e3e6ec; --bg:#f7f8fa; --accent:#1f7a5a; --warn:#b4541a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  header { padding:28px 32px 8px; }
+  h1 { margin:0 0 4px; font-size:24px; }
+  header p { margin:0; color:var(--muted); font-size:14px; }
+  main { padding:16px 32px 40px; display:grid; gap:20px; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); }
+  .kpis { grid-column: 1 / -1; display:grid; gap:12px; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+  .kpi, .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px 18px; }
+  .kpi .label { font-size:12px; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .kpi .value { font-size:26px; font-weight:600; margin-top:6px; }
+  .kpi .unit { font-size:13px; color:var(--muted); font-weight:400; }
+  .card h2 { font-size:15px; margin:0 0 12px; }
+  .wide { grid-column: 1 / -1; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:500; }
+  .status-success { color:var(--accent); font-weight:600; }
+  .status-warning { color:var(--warn); font-weight:600; }
+  .status-failed { color:#b3261e; font-weight:600; }
+  footer { padding:0 32px 32px; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GB Grid Carbon Intensity</h1>
+  <p>Half-hourly data from the NESO Carbon Intensity API, loaded by the gridcarbon pipeline. Generated {{ generated_at }}.</p>
+</header>
+<main>
+{% if summary %}
+  <section class="kpis">
+    <div class="kpi"><div class="label">Latest day ({{ summary.latest_day }})</div>
+      <div class="value">{{ summary.latest_avg }} <span class="unit">gCO₂/kWh</span></div></div>
+    <div class="kpi"><div class="label">Low-carbon share (avg)</div>
+      <div class="value">{{ summary.avg_low_carbon }}<span class="unit">%</span></div></div>
+    <div class="kpi"><div class="label">Cleanest hour</div>
+      <div class="value">{{ "%02d:00"|format(summary.cleanest_hour) }}</div></div>
+    <div class="kpi"><div class="label">Dirtiest hour</div>
+      <div class="value">{{ "%02d:00"|format(summary.dirtiest_hour) }}</div></div>
+    <div class="kpi"><div class="label">Forecast error (MAE)</div>
+      <div class="value">{{ summary.avg_forecast_mae if summary.avg_forecast_mae is not none else "–" }} <span class="unit">gCO₂/kWh</span></div></div>
+    <div class="kpi"><div class="label">Days loaded</div>
+      <div class="value">{{ summary.days_loaded }}</div></div>
+  </section>
+{% endif %}
+  <section class="card wide"><h2>Daily average carbon intensity: forecast vs actual</h2><canvas id="daily"></canvas></section>
+  <section class="card"><h2>Average intensity by hour of day (UK time)</h2><canvas id="hourly"></canvas></section>
+  <section class="card"><h2>Generation mix, last 30 days</h2><canvas id="mix"></canvas></section>
+  <section class="card wide"><h2>Daily low-carbon vs fossil share</h2><canvas id="share"></canvas></section>
+  <section class="card wide"><h2>Recent pipeline runs</h2>
+    <table>
+      <thead><tr><th>Run</th><th>Started</th><th>Status</th><th>Extracted</th><th>Loaded</th><th>Rejected</th><th>Seconds</th></tr></thead>
+      <tbody>
+      {% for r in data.runs %}
+        <tr><td>{{ r.run_id }}</td><td>{{ r.started_at[:16] | replace("T", " ") }}</td>
+          <td class="status-{{ r.status }}">{{ r.status }}</td><td>{{ r.rows_extracted }}</td>
+          <td>{{ r.rows_loaded }}</td><td>{{ r.rows_rejected }}</td><td>{{ r.duration_seconds }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+</main>
+<footer>Source: National Energy System Operator (NESO) Carbon Intensity API, carbonintensity.org.uk. Low-carbon = wind, solar, hydro, nuclear, biomass.</footer>
+<script>
+const D = {{ data_json | safe }};
+const green = "#1f7a5a", grey = "#8a94a6", orange = "#c8641e";
+new Chart(document.getElementById("daily"), {
+  type: "line",
+  data: { labels: D.daily.map(r => r.day),
+    datasets: [
+      { label: "Forecast", data: D.daily.map(r => r.avg_forecast), borderColor: grey, borderDash: [5,4], pointRadius: 0, tension: .25 },
+      { label: "Actual", data: D.daily.map(r => r.avg_actual), borderColor: green, pointRadius: 2, tension: .25 } ] },
+  options: { scales: { y: { title: { display: true, text: "gCO₂/kWh" } } } }
+});
+new Chart(document.getElementById("hourly"), {
+  type: "bar",
+  data: { labels: D.hourly.map(r => String(r.hour_of_day).padStart(2, "0") + ":00"),
+    datasets: [{ label: "Avg intensity", data: D.hourly.map(r => r.avg_intensity), backgroundColor: green }] },
+  options: { plugins: { legend: { display: false } }, scales: { y: { title: { display: true, text: "gCO₂/kWh" } } } }
+});
+new Chart(document.getElementById("mix"), {
+  type: "bar",
+  data: { labels: D.fuel_mix.map(r => r.fuel),
+    datasets: [{ label: "% of generation", data: D.fuel_mix.map(r => r.avg_perc), backgroundColor: green }] },
+  options: { indexAxis: "y", plugins: { legend: { display: false } }, scales: { x: { title: { display: true, text: "%" } } } }
+});
+new Chart(document.getElementById("share"), {
+  type: "line",
+  data: { labels: D.low_carbon.map(r => r.day),
+    datasets: [
+      { label: "Low-carbon %", data: D.low_carbon.map(r => r.low_carbon_perc), borderColor: green, pointRadius: 0, tension: .25 },
+      { label: "Fossil %", data: D.low_carbon.map(r => r.fossil_perc), borderColor: orange, pointRadius: 0, tension: .25 } ] },
+  options: { scales: { y: { min: 0, max: 100, title: { display: true, text: "%" } } } }
+});
+</script>
+</body>
+</html>

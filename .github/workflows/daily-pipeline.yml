@@ -1,0 +1,77 @@
+name: Daily pipeline and dashboard
+
+# Runs the real pipeline every morning against a throwaway Postgres,
+# then publishes the dashboard to GitHub Pages.
+on:
+  schedule:
+    - cron: "17 6 * * *"   # 06:17 UTC daily
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Days of history to load"
+        default: "30"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  run-pipeline:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: grid
+          POSTGRES_PASSWORD: grid
+          POSTGRES_DB: grid
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U grid -d grid"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://grid:grid@localhost:5432/grid
+      PYTHONPATH: src
+      ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+      # The API has no data for 19-22 December 2026, about 8% of a 30-day window,
+      # so the default 5% limit would fail every run until about 20 January 2027.
+      # Runs with gaps still finish as "warning". Remove this line after that date.
+      MAX_MISSING_RATIO: "0.10"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Run pipeline
+        run: python -m gridcarbon.pipeline --days ${{ github.event.inputs.days || '30' }}
+      - name: Build dashboard
+        run: python -m gridcarbon.report
+      - name: Keep raw data and report as an artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: run-${{ github.run_id }}
+          path: |
+            data/raw/
+            reports/
+          retention-days: 14
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: reports
+
+  deploy:
+    needs: run-pipeline
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
